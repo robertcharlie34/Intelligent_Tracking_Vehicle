@@ -47,21 +47,13 @@ static void App_ModuleInit(void);
 static void App_UpdateYaw10ms(uint32_t dt_ms, int16_t *gz_now);
 static void App_UpdateIdleGyroOffset(int16_t gz_now);
 static void App_DebugOutput10ms(void);
+static void App_DebugBluetoothOutput(void);
 static void App_OledRefresh(void);
 static char App_ClassifyGrayValue(uint16_t value);
 static void App_FormatGrayClasses(char *out, uint8_t out_size);
 /* USER CODE END PFP */
 
 /* USER CODE BEGIN 0 */
-
-#ifndef MODE_DEBUG
-#define MODE_DEBUG          6U
-#endif
-
-#if MODE_MAX < MODE_DEBUG
-#undef MODE_MAX
-#define MODE_MAX            MODE_DEBUG
-#endif
 
 static char App_ClassifyGrayValue(uint16_t value)
 {
@@ -136,10 +128,36 @@ static void App_DebugOutput10ms(void)
 {
     static uint8_t debug_cnt = 0;
 
+    if (State_GetMode() == MODE_DEBUG) {
+        debug_cnt = 0;
+        return;
+    }
+
     if (++debug_cnt >= 50) {
         debug_cnt = 0;
         Bluetooth_SendTelemetry(State_GetAppState(), current_yaw, 0.0f);
     }
+}
+
+static void App_DebugBluetoothOutput(void)
+{
+    static uint8_t debug_bt_cnt = 0;
+
+    if (State_GetMode() != MODE_DEBUG || State_GetAppState() != APP_RUNNING) {
+        debug_bt_cnt = 0;
+        return;
+    }
+
+    if (++debug_bt_cnt < 20U) return;
+    debug_bt_cnt = 0;
+
+    float err = Get_Grayscale_Error();
+    float confidence = Get_Track_Confidence();
+
+    Bluetooth_SendDebugData(Gray_Value,
+                            (int)(err * 10.0f),
+                            (int)(confidence * 100.0f),
+                            (int)(current_yaw * 10.0f));
 }
 
 static void App_OledRefresh(void)
@@ -265,6 +283,7 @@ int main(void)
 
           /* 蓝牙调试输出 */
           App_DebugOutput10ms();
+          App_DebugBluetoothOutput();
 
           /* OLED 刷新 */
           App_OledRefresh();

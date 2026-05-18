@@ -157,11 +157,28 @@ void Bluetooth_Printf(char *format, ...)
 
     /* 按 printf 格式拼接字符串 */
     va_start(arg, format);
-    vsprintf(str, format, arg);
+    vsnprintf(str, sizeof(str), format, arg);
     va_end(arg);
 
     /* 通过蓝牙 USART2 发送给手机 */
     HAL_UART_Transmit(&huart2, (uint8_t *)str, strlen(str), 100);
+}
+
+uint8_t Bluetooth_SendDebugData(uint16_t *gray, int err10, int confidence, int yaw10)
+{
+    static char SendBuffer[128];
+
+    if (huart2.gState != HAL_UART_STATE_READY) return 0U;
+
+    int len = snprintf(SendBuffer, sizeof(SendBuffer),
+                       "DBG|G:%u,%u,%u,%u,%u,%u,%u,%u E:%d C:%d Y:%d\r\n",
+                       gray[0], gray[1], gray[2], gray[3],
+                       gray[4], gray[5], gray[6], gray[7],
+                       err10, confidence, yaw10);
+    if (len <= 0) return 0U;
+    if (len >= (int)sizeof(SendBuffer)) len = sizeof(SendBuffer) - 1;
+
+    return (HAL_UART_Transmit_IT(&huart2, (uint8_t *)SendBuffer, (uint16_t)len) == HAL_OK) ? 1U : 0U;
 }
 
 void VOFA_Printf(char *format, ...)

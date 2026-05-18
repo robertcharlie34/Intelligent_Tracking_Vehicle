@@ -24,4 +24,7 @@ void Bluetooth_SendTelemetry(uint8_t state, float yaw, float err);
 /* 发送 8 路灰度 ADC 原始数据 */
 void Bluetooth_SendGrayData(uint16_t *gray);
 
+/* 非阻塞发送传感器调试数据 */
+uint8_t Bluetooth_SendDebugData(uint16_t *gray, int err10, int confidence, int yaw10);
+
 #endif

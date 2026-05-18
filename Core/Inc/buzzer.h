@@ -3,19 +3,19 @@
 
 #include "main.h"
 
-/* 初始化 PB8 蜂鸣器引脚为推挽输出 */
+/* 初始化蜂鸣器引脚PB8 */
 void Buzzer_Init(void);
 
-/* 蜂鸣器开（持续发声） */
+/* 蜂鸣器开启 */
 void Buzzer_On(void);
 
-/* 蜂鸣器关 */
+/* 蜂鸣器关闭 */
 void Buzzer_Off(void);
 
 /* 蜂鸣器响指定毫秒后自动关闭 */
 void Buzzer_Beep(uint16_t ms);
 
-/* 10ms 周期调用，用于处理定时蜂鸣 */
+/* 蜂鸣器定时处理，需要在主循环每10ms调用一次 */
 void Buzzer_Loop10ms(void);
 
 #endif
