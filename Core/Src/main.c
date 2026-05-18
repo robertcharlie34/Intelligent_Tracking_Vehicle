@@ -48,9 +48,38 @@ static void App_UpdateYaw10ms(uint32_t dt_ms, int16_t *gz_now);
 static void App_UpdateIdleGyroOffset(int16_t gz_now);
 static void App_DebugOutput10ms(void);
 static void App_OledRefresh(void);
+static char App_ClassifyGrayValue(uint16_t value);
+static void App_FormatGrayClasses(char *out, uint8_t out_size);
 /* USER CODE END PFP */
 
 /* USER CODE BEGIN 0 */
+
+#ifndef MODE_DEBUG
+#define MODE_DEBUG          6U
+#endif
+
+#if MODE_MAX < MODE_DEBUG
+#undef MODE_MAX
+#define MODE_MAX            MODE_DEBUG
+#endif
+
+static char App_ClassifyGrayValue(uint16_t value)
+{
+    if (value == 9999U) return 'E';
+    if (value < 500U) return 'B';
+    if (value < 1200U) return 'W';
+    return 'O';
+}
+
+static void App_FormatGrayClasses(char *out, uint8_t out_size)
+{
+    if (out_size < 9U) return;
+
+    for (uint8_t i = 0; i < 8U; i++) {
+        out[i] = App_ClassifyGrayValue(Gray_Value[i]);
+    }
+    out[8] = '\0';
+}
 
 static void App_ModuleInit(void)
 {
@@ -123,15 +152,30 @@ static void App_OledRefresh(void)
         OLED_Clear();
 
         /* 模式名称 */
-        const char *mode_names[] = {"", "BASIC", "TIMED", "GND", "AIR", "DYN"};
-        OLED_Printf(0, 0, OLED_6X8, "Mode: %s", mode_names[State_GetMode()]);
+        const char *mode_names[] = {"", "BASIC", "TIMED", "GND", "AIR", "DYN", "DEBUG"};
+        uint8_t mode = State_GetMode();
+        if (mode > MODE_MAX) mode = MODE_BASIC_LINE;
+        OLED_Printf(0, 0, OLED_6X8, "Mode: %s", mode_names[mode]);
 
         /* 状态 */
         const char *state_names[] = {"IDLE", "RUN", "DONE"};
-        OLED_Printf(0, 12, OLED_6X8, "State: %s", state_names[State_GetAppState()]);
+        uint8_t app_state = State_GetAppState();
+        if (app_state > APP_FINISHED) app_state = APP_IDLE;
+        OLED_Printf(0, 12, OLED_6X8, "State: %s", state_names[app_state]);
 
+        /* 调试模式显示巡线诊断信息 */
+        if (State_GetMode() == MODE_DEBUG) {
+            char gray_classes[9];
+            float err = Get_Grayscale_Error();
+            float confidence = Get_Track_Confidence();
+            App_FormatGrayClasses(gray_classes, sizeof(gray_classes));
+
+            OLED_Printf(0, 24, OLED_6X8, "G:%s", gray_classes);
+            OLED_Printf(0, 36, OLED_6X8, "E:%.1f Y:%.1f", err, current_yaw);
+            OLED_Printf(0, 48, OLED_6X8, "C:%d K2:STOP", (int)(confidence * 100.0f));
+        }
         /* 追球模式显示球信息 */
-        if (State_GetMode() >= MODE_GROUND_BALL) {
+        else if (State_GetMode() >= MODE_GROUND_BALL) {
             OLED_Printf(0, 24, OLED_6X8, "Ball X:%d R:%d",
                        Vision_GetBallX(), Vision_GetBallRadius());
             OLED_Printf(0, 36, OLED_6X8, "Dist:%dmm Det:%d",
@@ -150,7 +194,9 @@ static void App_OledRefresh(void)
         }
 
         /* K230 帧计数 */
-        OLED_Printf(0, 48, OLED_6X8, "PKT:%lu K2:GO", Vision_GetPacketCount());
+        if (State_GetMode() != MODE_DEBUG) {
+            OLED_Printf(0, 48, OLED_6X8, "PKT:%lu K2:GO", Vision_GetPacketCount());
+        }
 
         OLED_Update();
     }
