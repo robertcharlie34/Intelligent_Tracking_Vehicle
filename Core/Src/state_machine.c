@@ -60,6 +60,7 @@ static struct {
 void State_Idle(void);
 static void State_FollowLine(void);
 static void State_TimedFollow(void);
+static void State_DebugSensors(void);
 static void State_SearchBall(void);
 static void State_ApproachBall(void);
 static void State_BallReached(void);
@@ -148,8 +149,10 @@ void State_Idle(void)
 
         switch (car.mode) {
         case MODE_BASIC_LINE:
-        case MODE_TIMED_LINE:
             Current_State = State_FollowLine;
+            break;
+        case MODE_TIMED_LINE:
+            Current_State = State_TimedFollow;
             break;
         case MODE_GROUND_BALL:
             Vision_SetTask(TASK_GROUND_TRACK);
@@ -162,6 +165,14 @@ void State_Idle(void)
         case MODE_DYNAMIC_BALL:
             Vision_SetTask(TASK_DYNAMIC_TRACK);
             Current_State = State_SearchBall;
+            break;
+        case MODE_DEBUG:
+            Current_State = State_DebugSensors;
+            break;
+        default:
+            car.mode = MODE_BASIC_LINE;
+            car.app_state = APP_IDLE;
+            Current_State = State_Idle;
             break;
         }
     }
@@ -235,6 +246,17 @@ static void State_TimedFollow(void)
     /* 这里使用比例控制：如果时间快到了还没走完就加速 */
     /* 如果时间还多就减速 */
     /* 暂时使用基础速度，后续可以根据编码器里程精确控制 */
+}
+
+/* ===== 传感器调试状态 ===== */
+static void State_DebugSensors(void)
+{
+    PID_Speed_SetTarget(0, 0);
+
+    if (TakeK2Press()) {
+        car.app_state = APP_IDLE;
+        Current_State = State_Idle;
+    }
 }
 
 /* ===== 搜索球状态 ===== */

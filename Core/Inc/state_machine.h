@@ -9,7 +9,8 @@
 #define MODE_GROUND_BALL    3U    /* 地面追球 */
 #define MODE_AIR_BALL       4U    /* 空中追球 */
 #define MODE_DYNAMIC_BALL   5U    /* 动态追球 */
-#define MODE_MAX            5U
+#define MODE_DEBUG          6U    /* 传感器调试 */
+#define MODE_MAX            6U
 
 /* 应用状态（用于 OLED 显示） */
 #define APP_IDLE            0U
