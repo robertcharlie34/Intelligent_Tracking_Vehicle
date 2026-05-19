@@ -47,6 +47,7 @@ static void App_ModuleInit(void);
 static void App_UpdateYaw10ms(uint32_t dt_ms, int16_t *gz_now);
 static void App_UpdateIdleGyroOffset(int16_t gz_now);
 static void App_DebugOutput10ms(void);
+static void App_UpdateDebugGray10ms(void);
 static void App_DebugBluetoothOutput(void);
 static void App_OledRefresh(void);
 static char App_ClassifyGrayValue(uint16_t value);
@@ -55,11 +56,14 @@ static void App_FormatGrayClasses(char *out, uint8_t out_size);
 
 /* USER CODE BEGIN 0 */
 
+static float debug_gray_error = 999.0f;
+static float debug_gray_confidence = 0.0f;
+
 static char App_ClassifyGrayValue(uint16_t value)
 {
     if (value == 9999U) return 'E';
-    if (value < 500U) return 'B';
-    if (value < 1200U) return 'W';
+    if (value < GRAY_BLACK_MAX_THRESHOLD) return 'B';
+    if (value > GRAY_WHITE_THRESHOLD) return 'W';
     return 'O';
 }
 
@@ -139,6 +143,15 @@ static void App_DebugOutput10ms(void)
     }
 }
 
+static void App_UpdateDebugGray10ms(void)
+{
+    if (State_GetMode() != MODE_DEBUG) return;
+
+    Gray_Sensor_Read();
+    debug_gray_error = Gray_Sensor_CalcError();
+    debug_gray_confidence = Get_Track_Confidence();
+}
+
 static void App_DebugBluetoothOutput(void)
 {
     static uint8_t debug_bt_cnt = 0;
@@ -151,12 +164,9 @@ static void App_DebugBluetoothOutput(void)
     if (++debug_bt_cnt < 20U) return;
     debug_bt_cnt = 0;
 
-    float err = Get_Grayscale_Error();
-    float confidence = Get_Track_Confidence();
-
     Bluetooth_SendDebugData(Gray_Value,
-                            (int)(err * 10.0f),
-                            (int)(confidence * 100.0f),
+                            (int)(debug_gray_error * 10.0f),
+                            (int)(debug_gray_confidence * 100.0f),
                             (int)(current_yaw * 10.0f));
 }
 
@@ -184,13 +194,11 @@ static void App_OledRefresh(void)
         /* 调试模式显示巡线诊断信息 */
         if (State_GetMode() == MODE_DEBUG) {
             char gray_classes[9];
-            float err = Get_Grayscale_Error();
-            float confidence = Get_Track_Confidence();
             App_FormatGrayClasses(gray_classes, sizeof(gray_classes));
 
             OLED_Printf(0, 24, OLED_6X8, "G:%s", gray_classes);
-            OLED_Printf(0, 36, OLED_6X8, "E:%.1f Y:%.1f", err, current_yaw);
-            OLED_Printf(0, 48, OLED_6X8, "C:%d K2:STOP", (int)(confidence * 100.0f));
+            OLED_Printf(0, 36, OLED_6X8, "E:%.1f Y:%.1f", debug_gray_error, current_yaw);
+            OLED_Printf(0, 48, OLED_6X8, "C:%d K2:STOP", (int)(debug_gray_confidence * 100.0f));
         }
         /* 追球模式显示球信息 */
         else if (State_GetMode() >= MODE_GROUND_BALL) {
@@ -206,7 +214,7 @@ static void App_OledRefresh(void)
         }
         /* 基本模式显示巡线信息 */
         else {
-            float err = Get_Grayscale_Error();
+            float err = Gray_Sensor_CalcError();
             OLED_Printf(0, 24, OLED_6X8, "Err: %.1f", err);
             OLED_Printf(0, 36, OLED_6X8, "Yaw: %.1f", current_yaw);
         }
@@ -282,6 +290,7 @@ int main(void)
           PID_Speed_Execute();
 
           /* 蓝牙调试输出 */
+          App_UpdateDebugGray10ms();
           App_DebugOutput10ms();
           App_DebugBluetoothOutput();
 

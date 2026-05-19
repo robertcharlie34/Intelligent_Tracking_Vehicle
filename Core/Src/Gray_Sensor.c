@@ -6,14 +6,11 @@ uint16_t Gray_Value[8] = {0};
 /* 灰度传感器接在ADC3上 */
 extern ADC_HandleTypeDef hadc3;
 
-/* 黑格阈值，ADC低于此值认为是黑格 */
-#define BLACK_THRESHOLD   500U
-
-/* 白格阈值，ADC高于此值认为是木板 */
-#define WHITE_THRESHOLD   1200U
-
 /* 停止线检测：连续多少个传感器同时压黑才算停止线 */
-#define STOP_LINE_COUNT   4U
+#define STOP_LINE_COUNT        4U
+
+/* 至少连续几路检测到黑/白轨道才认为不是木板噪声 */
+#define TRACK_MIN_WIDTH        2U
 
 void Gray_Sensor_Init(void)
 {
@@ -69,63 +66,89 @@ void Gray_Sensor_Read(void)
  *         888.0f：检测到停止线
  *         999.0f：完全脱轨
  */
-float Get_Grayscale_Error(void)
+float Gray_Sensor_CalcError(void)
 {
-	/* 每次计算前先刷新ADC值 */
-	Gray_Sensor_Read();
-	
-	/* 统计在轨道上的传感器数量 */
-	int on_track_count = 0;
 	/* 记录最左和最右"在轨道上"的传感器索引 */
 	int leftmost_on = -1;
 	int rightmost_on = -1;
 	/* 压到黑格的数量，用于检测停止线 */
 	int black_count = 0;
-	
+	int run_start = -1;
+	int run_len = 0;
+	int best_start = -1;
+	int best_len = 0;
+	uint8_t track_mask[8] = {0};
+
 	/* 遍历全部8路传感器 */
 	for (int i = 0; i < 8; i++)
 	{
 		uint16_t raw = Gray_Value[i];
 		/* 跳过读取失败的通道 */
 		if (raw == 9999) continue;
-		
-		if (raw < WHITE_THRESHOLD) {
-			/* ADC<1200说明在轨道上 */
-			on_track_count++;
-			if (leftmost_on < 0) leftmost_on = i;
-			rightmost_on = i;
-			/* ADC<500说明压到黑格 */
-			if (raw < BLACK_THRESHOLD) {
+
+		uint8_t is_black = (raw < GRAY_BLACK_MAX_THRESHOLD);
+		uint8_t is_white = (raw > GRAY_WHITE_THRESHOLD);
+		if (is_black || is_white) {
+			track_mask[i] = 1U;
+			if (is_black && raw < GRAY_BLACK_THRESHOLD) {
 				black_count++;
 			}
 		}
 	}
-	
-	/* 完全脱轨：没有传感器在轨道上 */
-	if (on_track_count == 0) {
+
+	for (int i = 0; i < 8; i++) {
+		if (track_mask[i]) {
+			if (run_len == 0) run_start = i;
+			run_len++;
+			if (run_len > best_len) {
+				best_start = run_start;
+				best_len = run_len;
+			}
+		} else {
+			run_len = 0;
+		}
+	}
+
+	/* 完全脱轨：没有连续轨道簇 */
+	if (best_len < TRACK_MIN_WIDTH) {
 		return 999.0f;
 	}
-	
-	/* 停止线检测：多个传感器同时压黑，且集中在中间区域 */
+
+	leftmost_on = best_start;
+	rightmost_on = best_start + best_len - 1;
+
+	/* 停止线检测：中间区域至少连续3路压黑，且总黑格数量足够 */
 	if (black_count >= STOP_LINE_COUNT) {
-		int black_center = 0;
+		int black_run = 0;
+		int max_black_run = 0;
 		for (int i = 2; i <= 5; i++) {
-			if (Gray_Value[i] < BLACK_THRESHOLD) black_center++;
+			if (Gray_Value[i] < GRAY_BLACK_THRESHOLD) {
+				black_run++;
+				if (black_run > max_black_run) max_black_run = black_run;
+			} else {
+				black_run = 0;
+			}
 		}
-		/* 中间4路至少3路压黑才算停止线 */
-		if (black_center >= 3) {
+		if (max_black_run >= 3) {
 			return 888.0f;
 		}
 	}
-	
+
 	/* 计算轨道中心位置 */
 	float track_center = (float)(leftmost_on + rightmost_on) / 2.0f;
 	/* 传感器阵列中心是3.5 */
 	float sensor_center = 3.5f;
 	/* 偏差=轨道中心-传感器中心 */
 	float error = track_center - sensor_center;
-	
+
 	return error;
+}
+
+float Get_Grayscale_Error(void)
+{
+	/* 每次计算前先刷新ADC值 */
+	Gray_Sensor_Read();
+	return Gray_Sensor_CalcError();
 }
 
 /**
@@ -135,11 +158,24 @@ float Get_Grayscale_Error(void)
  */
 float Get_Track_Confidence(void)
 {
-	int on_track = 0;
+	int run_len = 0;
+	int best_len = 0;
+
 	for (int i = 0; i < 8; i++) {
-		if (Gray_Value[i] < WHITE_THRESHOLD && Gray_Value[i] != 9999) {
-			on_track++;
+		uint16_t raw = Gray_Value[i];
+		uint8_t is_track = 0U;
+		if (raw != 9999 && (raw < GRAY_BLACK_MAX_THRESHOLD || raw > GRAY_WHITE_THRESHOLD)) {
+			is_track = 1U;
+		}
+
+		if (is_track) {
+			run_len++;
+			if (run_len > best_len) best_len = run_len;
+		} else {
+			run_len = 0;
 		}
 	}
-	return (float)on_track / 8.0f;
+
+	if (best_len < TRACK_MIN_WIDTH) return 0.0f;
+	return (float)best_len / 8.0f;
 }
