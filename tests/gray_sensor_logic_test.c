@@ -68,12 +68,30 @@ static int test_black_white_alternating_line_is_detected(void)
     return assert_float_close("black-white line should be centered track", err, 0.0f);
 }
 
+static int test_center_gap_should_hold_not_drop(void)
+{
+    const uint16_t on_line[8] = {1400, 1400, 1400, 900, 2300, 1400, 1400, 1400};
+    const uint16_t gap_frame[8] = {1400, 1400, 1400, 1400, 1400, 1400, 1400, 1400};
+
+    set_gray(on_line);
+    (void)Get_Grayscale_Error();
+
+    set_gray(gap_frame);
+    float err = Get_Grayscale_Error();
+    if (fabsf(err) > 0.25f) {
+        printf("FAIL center gap should hold: got %.2f\n", err);
+        return 1;
+    }
+    return 0;
+}
+
 int main(void)
 {
     int failed = 0;
     failed += test_white_line_is_detected_as_track();
     failed += test_wood_with_single_low_outlier_is_not_track();
     failed += test_black_white_alternating_line_is_detected();
+    failed += test_center_gap_should_hold_not_drop();
 
     if (failed == 0) {
         printf("PASS gray sensor logic tests\n");

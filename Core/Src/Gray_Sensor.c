@@ -38,6 +38,29 @@ static uint16_t Gray_Sensor_GetDelta(uint8_t channel)
 	return max_value - min_value;
 }
 
+static int8_t gray_hold_direction = 0;
+static uint8_t gray_hold_ticks = 0U;
+
+static void Gray_Sensor_UpdateHold(int8_t direction, uint8_t valid)
+{
+	if (valid) {
+		gray_hold_direction = direction;
+		gray_hold_ticks = 4U;
+	} else if (gray_hold_ticks > 0U) {
+		gray_hold_ticks--;
+	}
+}
+
+static uint8_t Gray_Sensor_HasHold(void)
+{
+	return (gray_hold_ticks > 0U) ? 1U : 0U;
+}
+
+static int8_t Gray_Sensor_GetHoldDirection(void)
+{
+	return gray_hold_direction;
+}
+
 uint16_t Gray_Sensor_GetChannelDelta(uint8_t channel)
 {
 	return Gray_Sensor_GetDelta(channel);
@@ -161,6 +184,10 @@ float Gray_Sensor_CalcError(void)
 	uint8_t score_sum = 0U;
 	float weighted_sum = 0.0f;
 	float weight_total = 0.0f;
+	uint8_t center_left = 0U;
+	uint8_t center_right = 0U;
+	uint8_t aux_left = 0U;
+	uint8_t aux_right = 0U;
 
 	for (uint8_t i = 0U; i < 8U; i++) {
 		uint8_t score = Gray_Sensor_GetSignalScore(i);
@@ -173,13 +200,36 @@ float Gray_Sensor_CalcError(void)
 		}
 	}
 
+	center_left = track_mask[GRAY_CENTER_LEFT_CH];
+	center_right = track_mask[GRAY_CENTER_RIGHT_CH];
+	aux_left = track_mask[GRAY_AUX_LEFT_CH];
+	aux_right = track_mask[GRAY_AUX_RIGHT_CH];
+
+	/* 中心有信号时，更新保持方向 */
+	if (center_left > 0U || center_right > 0U) {
+		int8_t direction = 0;
+		if (center_left > center_right) direction = -1;
+		else if (center_right > center_left) direction = 1;
+		else if (Gray_Value[GRAY_CENTER_LEFT_CH] <= Gray_Value[GRAY_CENTER_RIGHT_CH]) direction = -1;
+		else direction = 1;
+		Gray_Sensor_UpdateHold(direction, 1U);
+	} else {
+		Gray_Sensor_UpdateHold(0, 0U);
+	}
+
 	if (score_sum == 0U || weight_total <= 0.0f) {
+		if (Gray_Sensor_HasHold()) {
+			return 0.2f * (float)Gray_Sensor_GetHoldDirection();
+		}
 		return 999.0f;
 	}
 
 	/* 至少要有中心两路之一参与，边路只做辅助 */
-	if (track_mask[GRAY_CENTER_LEFT_CH] == 0U && track_mask[GRAY_CENTER_RIGHT_CH] == 0U) {
-		if (track_mask[GRAY_AUX_LEFT_CH] == 0U && track_mask[GRAY_AUX_RIGHT_CH] == 0U) {
+	if (center_left == 0U && center_right == 0U) {
+		if (aux_left == 0U && aux_right == 0U) {
+			if (Gray_Sensor_HasHold()) {
+				return 0.2f * (float)Gray_Sensor_GetHoldDirection();
+			}
 			return 999.0f;
 		}
 	}
@@ -197,7 +247,10 @@ float Gray_Sensor_CalcError(void)
 	}
 
 	if (best_len < TRACK_MIN_WIDTH) {
-		if (track_mask[GRAY_CENTER_LEFT_CH] == 0U && track_mask[GRAY_CENTER_RIGHT_CH] == 0U) {
+		if (center_left == 0U && center_right == 0U) {
+			if (Gray_Sensor_HasHold()) {
+				return 0.2f * (float)Gray_Sensor_GetHoldDirection();
+			}
 			return 999.0f;
 		}
 	}
