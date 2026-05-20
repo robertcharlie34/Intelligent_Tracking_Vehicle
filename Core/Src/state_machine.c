@@ -11,10 +11,13 @@
 extern float current_yaw;
 
 /* 巡线参数 */
-#define BASE_SPEED          25.0f   /* 巡线基础速度 */
-#define ALIGN_SPEED         12.0f   /* 对齐时慢速 */
+#define BASE_SPEED          22.0f   /* 巡线基础速度 */
+#define CURVE_SPEED         14.0f   /* 弯道和大误差时降速 */
+#define LOST_SPEED          10.0f   /* 丢线时低速保持 */
+#define ALIGN_SPEED         12.0f   /* 起步/停车确认时慢速 */
 #define ALIGN_TICKS         50      /* 起步慢速对齐周期数 */
 #define LINE_CENTER_BIAS    0.0f    /* 巡线中心补偿 */
+#define CURVE_ERR_LIMIT     1.5f    /* 超过该误差认为进入弯道 */
 
 /* 停止线确认 */
 #define STOP_CONFIRM_TICKS  10      /* 连续检测到停止线的周期数 */
@@ -172,8 +175,8 @@ void State_Idle(void)
 static uint8_t FollowLineStep(void)
 {
     float err = Get_Grayscale_Error();
-    /* 检测到停止线 */
-    if (err == 888.0f) {
+
+    if (Gray_Sensor_IsStopLine()) {
         car.stop_confirm++;
         if (car.stop_confirm >= STOP_CONFIRM_TICKS) {
             return 1U;
@@ -181,9 +184,10 @@ static uint8_t FollowLineStep(void)
         PID_Speed_SetTarget(ALIGN_SPEED, ALIGN_SPEED);
         return 0U;
     }
+
     /* 完全脱轨 */
     if (err == 999.0f) {
-        PID_Speed_SetTarget(ALIGN_SPEED, ALIGN_SPEED);
+        PID_Speed_SetTarget(LOST_SPEED, LOST_SPEED);
         car.stop_confirm = 0;
         return 0U;
     }
@@ -191,7 +195,12 @@ static uint8_t FollowLineStep(void)
     car.stop_confirm = 0;
     err -= LINE_CENTER_BIAS;
     float turn = PID_Line_GetTurn(err);
-    float speed = (car.align_timer < ALIGN_TICKS) ? ALIGN_SPEED : BASE_SPEED;
+    float speed = BASE_SPEED;
+    if (car.align_timer < ALIGN_TICKS) {
+        speed = ALIGN_SPEED;
+    } else if (fabsf(err) >= CURVE_ERR_LIMIT) {
+        speed = CURVE_SPEED;
+    }
     car.align_timer++;
     PID_Speed_SetTarget(speed + turn, speed - turn);
     return 0U;
@@ -212,6 +221,14 @@ static void State_FollowLine(void)
 static void State_TimedFollow(void)
 {
     car.elapsed_ms = HAL_GetTick() - car.start_tick;
+    if (car.elapsed_ms >= car.time_setting_ms) {
+        PID_Speed_SetTarget(0, 0);
+        Buzzer_Beep(500);
+        car.app_state = APP_FINISHED;
+        Current_State = State_Idle;
+        return;
+    }
+
     if (FollowLineStep()) {
         PID_Speed_SetTarget(0, 0);
         Buzzer_Beep(500);
@@ -219,7 +236,6 @@ static void State_TimedFollow(void)
         Current_State = State_Idle;
         return;
     }
-    /* 计时模式：根据设定时间调整速度，待完善 */
 }
 
 /* 传感器调试状态 */

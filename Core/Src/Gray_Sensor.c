@@ -3,6 +3,79 @@
 /* 8路灰度原始ADC值，索引0~7对应8个通道 */
 uint16_t Gray_Value[8] = {0};
 
+static uint16_t gray_history[8][GRAY_HISTORY_LEN] = {0};
+static uint8_t gray_history_index = 0U;
+static uint8_t gray_history_count = 0U;
+
+static void Gray_Sensor_UpdateHistory(void)
+{
+	for (uint8_t i = 0U; i < 8U; i++) {
+		gray_history[i][gray_history_index] = Gray_Value[i];
+	}
+
+	gray_history_index++;
+	if (gray_history_index >= GRAY_HISTORY_LEN) gray_history_index = 0U;
+	if (gray_history_count < GRAY_HISTORY_LEN) gray_history_count++;
+}
+
+static uint16_t Gray_Sensor_GetDelta(uint8_t channel)
+{
+	uint16_t min_value = 0xFFFFU;
+	uint16_t max_value = 0U;
+	uint8_t valid_count = 0U;
+
+	if (channel >= 8U || gray_history_count < 2U) return 0U;
+
+	for (uint8_t i = 0U; i < gray_history_count; i++) {
+		uint16_t value = gray_history[channel][i];
+		if (value == 9999U) continue;
+		if (value < min_value) min_value = value;
+		if (value > max_value) max_value = value;
+		valid_count++;
+	}
+
+	if (valid_count < 2U) return 0U;
+	return max_value - min_value;
+}
+
+uint16_t Gray_Sensor_GetChannelDelta(uint8_t channel)
+{
+	return Gray_Sensor_GetDelta(channel);
+}
+
+/* CH4/CH5 对应索引 3/4，CH3/CH6 作为辅助 */
+#define GRAY_CENTER_LEFT_CH      3U
+#define GRAY_CENTER_RIGHT_CH     4U
+#define GRAY_AUX_LEFT_CH         2U
+#define GRAY_AUX_RIGHT_CH        5U
+
+static uint8_t Gray_Sensor_GetSignalScore(uint8_t channel)
+{
+	uint16_t raw = Gray_Value[channel];
+	uint16_t delta = Gray_Sensor_GetDelta(channel);
+
+	if (raw == 9999U) return 0U;
+
+	if (channel == GRAY_CENTER_LEFT_CH || channel == GRAY_CENTER_RIGHT_CH) {
+		if (raw < GRAY_BLACK_MAX_THRESHOLD || delta >= GRAY_DYNAMIC_THRESHOLD) return 2U;
+		return 0U;
+	}
+
+	if (channel == GRAY_AUX_LEFT_CH || channel == GRAY_AUX_RIGHT_CH) {
+		if (raw < GRAY_BLACK_MAX_THRESHOLD || delta >= GRAY_DYNAMIC_THRESHOLD) return 1U;
+		return 0U;
+	}
+
+	return 0U;
+}
+
+static float Gray_Sensor_GetChannelWeight(uint8_t channel)
+{
+	if (channel == GRAY_CENTER_LEFT_CH || channel == GRAY_CENTER_RIGHT_CH) return 2.0f;
+	if (channel == GRAY_AUX_LEFT_CH || channel == GRAY_AUX_RIGHT_CH) return 1.0f;
+	return 0.0f;
+}
+
 /* 灰度传感器接在ADC3上 */
 extern ADC_HandleTypeDef hadc3;
 
@@ -23,7 +96,7 @@ void Gray_Sensor_Read(void)
 	uint8_t i, j;
 	uint32_t sum;
 	uint8_t valid_count;
-	
+
 	/* 依次读取8个灰度通道 */
 	for (i = 0; i < 8; i++)
 	{
@@ -31,10 +104,17 @@ void Gray_Sensor_Read(void)
 		HAL_GPIO_WritePin(GPIOC, GPIO_PIN_5, (i & 0x01) ? GPIO_PIN_SET : GPIO_PIN_RESET);
 		HAL_GPIO_WritePin(GPIOC, GPIO_PIN_6, (i & 0x02) ? GPIO_PIN_SET : GPIO_PIN_RESET);
 		HAL_GPIO_WritePin(GPIOC, GPIO_PIN_7, (i & 0x04) ? GPIO_PIN_SET : GPIO_PIN_RESET);
-		
+
+		/* 通道切换后先丢弃一次转换，降低多路复用残留影响 */
+		HAL_ADC_Start(&hadc3);
+		if (HAL_ADC_PollForConversion(&hadc3, 1) == HAL_OK) {
+			(void)HAL_ADC_GetValue(&hadc3);
+		}
+		HAL_ADC_Stop(&hadc3);
+
 		/* 通道切换后等待电压稳定 */
 		for (volatile int delay = 0; delay < 50; delay++);
-		
+
 		/* 每路采样3次求平均 */
 		sum = 0;
 		valid_count = 0;
@@ -48,100 +128,82 @@ void Gray_Sensor_Read(void)
 			}
 			else
 			{
-				HAL_ADC_Stop(&hadc3);
 				break;
 			}
 		}
-		
+		HAL_ADC_Stop(&hadc3);
+
 		/* 有效采样保存平均值，失败则用9999标记 */
 		if (valid_count > 0) Gray_Value[i] = sum / valid_count;
 		else Gray_Value[i] = 9999;
 	}
+
+	Gray_Sensor_UpdateHistory();
+}
+
+uint8_t Gray_Sensor_Classify(uint16_t value)
+{
+	if (value == 9999U) return GRAY_CLASS_ERROR;
+	if (value < GRAY_BLACK_MAX_THRESHOLD) return GRAY_CLASS_BLACK;
+	if (value > GRAY_WHITE_THRESHOLD) return GRAY_CLASS_WHITE;
+	return GRAY_CLASS_BACKGROUND;
 }
 
 /**
  * @brief  格子轨道巡线算法
  * @param  无
  * @retval 偏差值：小车相对轨道中心的偏移，左正右负
- *         888.0f：检测到停止线
  *         999.0f：完全脱轨
  */
 float Gray_Sensor_CalcError(void)
 {
-	/* 记录最左和最右"在轨道上"的传感器索引 */
-	int leftmost_on = -1;
-	int rightmost_on = -1;
-	/* 压到黑格的数量，用于检测停止线 */
-	int black_count = 0;
-	int run_start = -1;
-	int run_len = 0;
-	int best_start = -1;
-	int best_len = 0;
 	uint8_t track_mask[8] = {0};
+	uint8_t score_sum = 0U;
+	float weighted_sum = 0.0f;
+	float weight_total = 0.0f;
 
-	/* 遍历全部8路传感器 */
-	for (int i = 0; i < 8; i++)
-	{
-		uint16_t raw = Gray_Value[i];
-		/* 跳过读取失败的通道 */
-		if (raw == 9999) continue;
-
-		uint8_t is_black = (raw < GRAY_BLACK_MAX_THRESHOLD);
-		uint8_t is_white = (raw > GRAY_WHITE_THRESHOLD);
-		if (is_black || is_white) {
-			track_mask[i] = 1U;
-			if (is_black && raw < GRAY_BLACK_THRESHOLD) {
-				black_count++;
-			}
+	for (uint8_t i = 0U; i < 8U; i++) {
+		uint8_t score = Gray_Sensor_GetSignalScore(i);
+		track_mask[i] = score;
+		score_sum += score;
+		if (score > 0U) {
+			float weight = Gray_Sensor_GetChannelWeight(i);
+			weighted_sum += weight * (float)i * (float)score;
+			weight_total += weight * (float)score;
 		}
 	}
 
-	for (int i = 0; i < 8; i++) {
-		if (track_mask[i]) {
-			if (run_len == 0) run_start = i;
-			run_len++;
-			if (run_len > best_len) {
-				best_start = run_start;
-				best_len = run_len;
-			}
-		} else {
-			run_len = 0;
-		}
-	}
-
-	/* 完全脱轨：没有连续轨道簇 */
-	if (best_len < TRACK_MIN_WIDTH) {
+	if (score_sum == 0U || weight_total <= 0.0f) {
 		return 999.0f;
 	}
 
-	leftmost_on = best_start;
-	rightmost_on = best_start + best_len - 1;
-
-	/* 停止线检测：中间区域至少连续3路压黑，且总黑格数量足够 */
-	if (black_count >= STOP_LINE_COUNT) {
-		int black_run = 0;
-		int max_black_run = 0;
-		for (int i = 2; i <= 5; i++) {
-			if (Gray_Value[i] < GRAY_BLACK_THRESHOLD) {
-				black_run++;
-				if (black_run > max_black_run) max_black_run = black_run;
-			} else {
-				black_run = 0;
-			}
-		}
-		if (max_black_run >= 3) {
-			return 888.0f;
+	/* 至少要有中心两路之一参与，边路只做辅助 */
+	if (track_mask[GRAY_CENTER_LEFT_CH] == 0U && track_mask[GRAY_CENTER_RIGHT_CH] == 0U) {
+		if (track_mask[GRAY_AUX_LEFT_CH] == 0U && track_mask[GRAY_AUX_RIGHT_CH] == 0U) {
+			return 999.0f;
 		}
 	}
 
-	/* 计算轨道中心位置 */
-	float track_center = (float)(leftmost_on + rightmost_on) / 2.0f;
-	/* 传感器阵列中心是3.5 */
-	float sensor_center = 3.5f;
-	/* 偏差=轨道中心-传感器中心 */
-	float error = track_center - sensor_center;
+	/* 连续性检查仍保留，但只作为辅判 */
+	uint8_t best_len = 0U;
+	uint8_t run_len = 0U;
+	for (uint8_t i = 0U; i < 8U; i++) {
+		if (track_mask[i]) {
+			run_len++;
+			if (run_len > best_len) best_len = run_len;
+		} else {
+			run_len = 0U;
+		}
+	}
 
-	return error;
+	if (best_len < TRACK_MIN_WIDTH) {
+		if (track_mask[GRAY_CENTER_LEFT_CH] == 0U && track_mask[GRAY_CENTER_RIGHT_CH] == 0U) {
+			return 999.0f;
+		}
+	}
+
+	/* 偏差=加权中心-阵列中心 */
+	return (weighted_sum / weight_total) - 3.5f;
 }
 
 float Get_Grayscale_Error(void)
@@ -151,6 +213,27 @@ float Get_Grayscale_Error(void)
 	return Gray_Sensor_CalcError();
 }
 
+uint8_t Gray_Sensor_IsStopLine(void)
+{
+	uint8_t black_count = 0U;
+	uint8_t best_black_run = 0U;
+	uint8_t black_run = 0U;
+
+	for (uint8_t i = 0; i < 8U; i++) {
+		uint8_t is_black = (Gray_Sensor_Classify(Gray_Value[i]) == GRAY_CLASS_BLACK &&
+		                    Gray_Value[i] < GRAY_BLACK_THRESHOLD);
+		if (is_black) {
+			black_count++;
+			black_run++;
+			if (black_run > best_black_run) best_black_run = black_run;
+		} else {
+			black_run = 0U;
+		}
+	}
+
+	return (black_count >= 5U && best_black_run >= 4U) ? 1U : 0U;
+}
+
 /**
  * @brief  获取轨道置信度
  * @param  无
@@ -158,24 +241,18 @@ float Get_Grayscale_Error(void)
  */
 float Get_Track_Confidence(void)
 {
-	int run_len = 0;
-	int best_len = 0;
+	uint8_t center_left = Gray_Sensor_GetSignalScore(GRAY_CENTER_LEFT_CH);
+	uint8_t center_right = Gray_Sensor_GetSignalScore(GRAY_CENTER_RIGHT_CH);
+	uint8_t aux_left = Gray_Sensor_GetSignalScore(GRAY_AUX_LEFT_CH);
+	uint8_t aux_right = Gray_Sensor_GetSignalScore(GRAY_AUX_RIGHT_CH);
+	float confidence = 0.0f;
 
-	for (int i = 0; i < 8; i++) {
-		uint16_t raw = Gray_Value[i];
-		uint8_t is_track = 0U;
-		if (raw != 9999 && (raw < GRAY_BLACK_MAX_THRESHOLD || raw > GRAY_WHITE_THRESHOLD)) {
-			is_track = 1U;
-		}
+	if (center_left > 0U) confidence += 0.5f;
+	if (center_right > 0U) confidence += 0.5f;
+	if (aux_left > 0U) confidence += 0.15f;
+	if (aux_right > 0U) confidence += 0.15f;
 
-		if (is_track) {
-			run_len++;
-			if (run_len > best_len) best_len = run_len;
-		} else {
-			run_len = 0;
-		}
-	}
-
-	if (best_len < TRACK_MIN_WIDTH) return 0.0f;
-	return (float)best_len / 8.0f;
+	if (confidence > 1.0f) confidence = 1.0f;
+	if (center_left == 0U && center_right == 0U && aux_left == 0U && aux_right == 0U) return 0.0f;
+	return confidence;
 }

@@ -164,17 +164,19 @@ void Bluetooth_Printf(char *format, ...)
     HAL_UART_Transmit(&huart2, (uint8_t *)str, strlen(str), 100);
 }
 
-uint8_t Bluetooth_SendDebugData(uint16_t *gray, int err10, int confidence, int yaw10)
+uint8_t Bluetooth_SendDebugData(uint16_t *gray, int err10, int confidence, int yaw10,
+                                uint16_t center_delta_l, uint16_t center_delta_r)
 {
-    static char SendBuffer[128];
+    static char SendBuffer[160];
 
     if (huart2.gState != HAL_UART_STATE_READY) return 0U;
 
     int len = snprintf(SendBuffer, sizeof(SendBuffer),
-                       "DBG|G:%u,%u,%u,%u,%u,%u,%u,%u E:%d C:%d Y:%d\r\n",
+                       "DBG|G:%u,%u,%u,%u,%u,%u,%u,%u E:%d C:%d Y:%d D:%u,%u\r\n",
                        gray[0], gray[1], gray[2], gray[3],
                        gray[4], gray[5], gray[6], gray[7],
-                       err10, confidence, yaw10);
+                       err10, confidence, yaw10,
+                       center_delta_l, center_delta_r);
     if (len <= 0) return 0U;
     if (len >= (int)sizeof(SendBuffer)) len = sizeof(SendBuffer) - 1;
 

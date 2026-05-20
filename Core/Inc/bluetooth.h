@@ -25,6 +25,7 @@ void Bluetooth_SendTelemetry(uint8_t state, float yaw, float err);
 void Bluetooth_SendGrayData(uint16_t *gray);
 
 /* 非阻塞发送传感器调试数据 */
-uint8_t Bluetooth_SendDebugData(uint16_t *gray, int err10, int confidence, int yaw10);
+uint8_t Bluetooth_SendDebugData(uint16_t *gray, int err10, int confidence, int yaw10,
+                                uint16_t center_delta_l, uint16_t center_delta_r);
 
 #endif

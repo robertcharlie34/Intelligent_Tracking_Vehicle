@@ -58,12 +58,15 @@ static void App_FormatGrayClasses(char *out, uint8_t out_size);
 
 static float debug_gray_error = 999.0f;
 static float debug_gray_confidence = 0.0f;
+static uint16_t debug_gray_center_delta = 0U;
+static uint16_t debug_gray_center_pair_delta = 0U;
 
 static char App_ClassifyGrayValue(uint16_t value)
 {
-    if (value == 9999U) return 'E';
-    if (value < GRAY_BLACK_MAX_THRESHOLD) return 'B';
-    if (value > GRAY_WHITE_THRESHOLD) return 'W';
+    uint8_t gray_class = Gray_Sensor_Classify(value);
+    if (gray_class == GRAY_CLASS_ERROR) return 'E';
+    if (gray_class == GRAY_CLASS_BLACK) return 'B';
+    if (gray_class == GRAY_CLASS_WHITE) return 'W';
     return 'O';
 }
 
@@ -150,6 +153,8 @@ static void App_UpdateDebugGray10ms(void)
     Gray_Sensor_Read();
     debug_gray_error = Gray_Sensor_CalcError();
     debug_gray_confidence = Get_Track_Confidence();
+    debug_gray_center_delta = Gray_Sensor_GetChannelDelta(3U);
+    debug_gray_center_pair_delta = Gray_Sensor_GetChannelDelta(4U);
 }
 
 static void App_DebugBluetoothOutput(void)
@@ -167,7 +172,9 @@ static void App_DebugBluetoothOutput(void)
     Bluetooth_SendDebugData(Gray_Value,
                             (int)(debug_gray_error * 10.0f),
                             (int)(debug_gray_confidence * 100.0f),
-                            (int)(current_yaw * 10.0f));
+                            (int)(current_yaw * 10.0f),
+                            debug_gray_center_delta,
+                            debug_gray_center_pair_delta);
 }
 
 static void App_OledRefresh(void)
@@ -198,7 +205,8 @@ static void App_OledRefresh(void)
 
             OLED_Printf(0, 24, OLED_6X8, "G:%s", gray_classes);
             OLED_Printf(0, 36, OLED_6X8, "E:%.1f Y:%.1f", debug_gray_error, current_yaw);
-            OLED_Printf(0, 48, OLED_6X8, "C:%d K2:STOP", (int)(debug_gray_confidence * 100.0f));
+            OLED_Printf(0, 48, OLED_6X8, "C:%d D:%u/%u", (int)(debug_gray_confidence * 100.0f),
+                        debug_gray_center_delta, debug_gray_center_pair_delta);
         }
         /* 追球模式显示球信息 */
         else if (State_GetMode() >= MODE_GROUND_BALL) {

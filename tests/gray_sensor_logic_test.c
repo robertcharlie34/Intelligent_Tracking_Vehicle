@@ -1,0 +1,82 @@
+#include <math.h>
+#include <stdio.h>
+#include <stdint.h>
+#include "Gray_Sensor.h"
+
+ADC_HandleTypeDef hadc3;
+GPIO_TypeDef gpio_c_instance;
+GPIO_TypeDef *GPIOC = &gpio_c_instance;
+
+static uint16_t fake_gray[8];
+
+uint32_t HAL_ADC_GetValue(ADC_HandleTypeDef *hadc)
+{
+    (void)hadc;
+    static uint8_t channel = 0;
+    static uint8_t sample = 0;
+    uint32_t value = fake_gray[channel];
+
+    sample++;
+    if (sample >= 3U) {
+        sample = 0;
+        channel = (uint8_t)((channel + 1U) % 8U);
+    }
+
+    return value;
+}
+
+static void set_gray(const uint16_t values[8])
+{
+    for (uint8_t i = 0; i < 8U; i++) {
+        fake_gray[i] = values[i];
+    }
+}
+
+static int assert_float_close(const char *name, float actual, float expected)
+{
+    if (fabsf(actual - expected) > 0.01f) {
+        printf("FAIL %s: expected %.2f got %.2f\n", name, expected, actual);
+        return 1;
+    }
+    return 0;
+}
+
+static int test_white_line_is_detected_as_track(void)
+{
+    const uint16_t values[8] = {1400, 1400, 1400, 2300, 2300, 1400, 1400, 1400};
+    set_gray(values);
+
+    float err = Get_Grayscale_Error();
+    return assert_float_close("white line should be centered track", err, 0.0f);
+}
+
+static int test_wood_with_single_low_outlier_is_not_track(void)
+{
+    const uint16_t values[8] = {1400, 1400, 850, 1400, 1400, 1400, 2050, 1400};
+    set_gray(values);
+
+    float err = Get_Grayscale_Error();
+    return assert_float_close("wood outliers should not become track", err, 999.0f);
+}
+
+static int test_black_white_alternating_line_is_detected(void)
+{
+    const uint16_t values[8] = {1400, 1400, 900, 2300, 900, 2300, 1400, 1400};
+    set_gray(values);
+
+    float err = Get_Grayscale_Error();
+    return assert_float_close("black-white line should be centered track", err, 0.0f);
+}
+
+int main(void)
+{
+    int failed = 0;
+    failed += test_white_line_is_detected_as_track();
+    failed += test_wood_with_single_low_outlier_is_not_track();
+    failed += test_black_white_alternating_line_is_detected();
+
+    if (failed == 0) {
+        printf("PASS gray sensor logic tests\n");
+    }
+    return failed;
+}
