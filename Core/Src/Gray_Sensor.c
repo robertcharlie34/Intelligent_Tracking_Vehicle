@@ -40,6 +40,8 @@ static uint16_t Gray_Sensor_GetDelta(uint8_t channel)
 
 static int8_t gray_hold_direction = 0;
 static uint8_t gray_hold_ticks = 0U;
+static int8_t gray_curve_direction = 0;
+static uint8_t gray_curve_decay = 0U;
 
 static void Gray_Sensor_UpdateHold(int8_t direction, uint8_t valid)
 {
@@ -51,14 +53,34 @@ static void Gray_Sensor_UpdateHold(int8_t direction, uint8_t valid)
 	}
 }
 
+static void Gray_Sensor_UpdateCurve(int8_t direction, uint8_t valid)
+{
+	if (valid) {
+		gray_curve_direction = direction;
+		gray_curve_decay = 6U;
+	} else if (gray_curve_decay > 0U) {
+		gray_curve_decay--;
+	}
+}
+
 static uint8_t Gray_Sensor_HasHold(void)
 {
 	return (gray_hold_ticks > 0U) ? 1U : 0U;
 }
 
+static uint8_t Gray_Sensor_HasCurve(void)
+{
+	return (gray_curve_decay > 0U) ? 1U : 0U;
+}
+
 static int8_t Gray_Sensor_GetHoldDirection(void)
 {
 	return gray_hold_direction;
+}
+
+static int8_t Gray_Sensor_GetCurveDirection(void)
+{
+	return gray_curve_direction;
 }
 
 uint16_t Gray_Sensor_GetChannelDelta(uint8_t channel)
@@ -73,6 +95,7 @@ uint16_t Gray_Sensor_GetChannelDelta(uint8_t channel)
 #define GRAY_AUX_RIGHT_CH        5U
 #define GRAY_CENTER_BAND_ERROR   0.0f
 #define GRAY_AUX_TAKEOVER_ERROR  0.8f
+#define GRAY_CURVE_RECOVER_ERROR 0.3f
 #define GRAY_HOLD_ERROR          0.2f
 
 static uint8_t Gray_Sensor_GetSignalScore(uint8_t channel)
@@ -186,6 +209,11 @@ float Gray_Sensor_CalcError(void)
 		if (center_left > 0U && center_right == 0U) direction = -1;
 		else if (center_right > 0U && center_left == 0U) direction = 1;
 		Gray_Sensor_UpdateHold(direction, 1U);
+		if (Gray_Sensor_HasCurve()) {
+			int8_t curve_direction = Gray_Sensor_GetCurveDirection();
+			Gray_Sensor_UpdateCurve(0, 0U);
+			return GRAY_CURVE_RECOVER_ERROR * (float)curve_direction;
+		}
 		return GRAY_CENTER_BAND_ERROR;
 	}
 
@@ -193,14 +221,21 @@ float Gray_Sensor_CalcError(void)
 
 	if (aux_left > 0U || aux_right > 0U) {
 		if (aux_left > 0U && aux_right == 0U) {
-			Gray_Sensor_UpdateHold(-1, 1U);
+			Gray_Sensor_UpdateCurve(-1, 1U);
 			return -GRAY_AUX_TAKEOVER_ERROR;
 		}
 		if (aux_right > 0U && aux_left == 0U) {
-			Gray_Sensor_UpdateHold(1, 1U);
+			Gray_Sensor_UpdateCurve(1, 1U);
 			return GRAY_AUX_TAKEOVER_ERROR;
 		}
+		Gray_Sensor_UpdateCurve(0, 0U);
 		return GRAY_CENTER_BAND_ERROR;
+	}
+
+	if (Gray_Sensor_HasCurve()) {
+		int8_t curve_direction = Gray_Sensor_GetCurveDirection();
+		Gray_Sensor_UpdateCurve(0, 0U);
+		return GRAY_CURVE_RECOVER_ERROR * (float)curve_direction;
 	}
 
 	if (Gray_Sensor_HasHold()) {
