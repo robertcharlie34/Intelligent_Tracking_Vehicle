@@ -71,6 +71,9 @@ uint16_t Gray_Sensor_GetChannelDelta(uint8_t channel)
 #define GRAY_CENTER_RIGHT_CH     4U
 #define GRAY_AUX_LEFT_CH         2U
 #define GRAY_AUX_RIGHT_CH        5U
+#define GRAY_CENTER_BAND_ERROR   0.0f
+#define GRAY_AUX_TAKEOVER_ERROR  0.8f
+#define GRAY_HOLD_ERROR          0.2f
 
 static uint8_t Gray_Sensor_GetSignalScore(uint8_t channel)
 {
@@ -90,13 +93,6 @@ static uint8_t Gray_Sensor_GetSignalScore(uint8_t channel)
 	}
 
 	return 0U;
-}
-
-static float Gray_Sensor_GetChannelWeight(uint8_t channel)
-{
-	if (channel == GRAY_CENTER_LEFT_CH || channel == GRAY_CENTER_RIGHT_CH) return 2.0f;
-	if (channel == GRAY_AUX_LEFT_CH || channel == GRAY_AUX_RIGHT_CH) return 1.0f;
-	return 0.0f;
 }
 
 /* 灰度传感器接在ADC3上 */
@@ -180,83 +176,38 @@ uint8_t Gray_Sensor_Classify(uint16_t value)
  */
 float Gray_Sensor_CalcError(void)
 {
-	uint8_t track_mask[8] = {0};
-	uint8_t score_sum = 0U;
-	float weighted_sum = 0.0f;
-	float weight_total = 0.0f;
-	uint8_t center_left = 0U;
-	uint8_t center_right = 0U;
-	uint8_t aux_left = 0U;
-	uint8_t aux_right = 0U;
+	uint8_t center_left = Gray_Sensor_GetSignalScore(GRAY_CENTER_LEFT_CH);
+	uint8_t center_right = Gray_Sensor_GetSignalScore(GRAY_CENTER_RIGHT_CH);
+	uint8_t aux_left = Gray_Sensor_GetSignalScore(GRAY_AUX_LEFT_CH);
+	uint8_t aux_right = Gray_Sensor_GetSignalScore(GRAY_AUX_RIGHT_CH);
 
-	for (uint8_t i = 0U; i < 8U; i++) {
-		uint8_t score = Gray_Sensor_GetSignalScore(i);
-		track_mask[i] = score;
-		score_sum += score;
-		if (score > 0U) {
-			float weight = Gray_Sensor_GetChannelWeight(i);
-			weighted_sum += weight * (float)i * (float)score;
-			weight_total += weight * (float)score;
-		}
-	}
-
-	center_left = track_mask[GRAY_CENTER_LEFT_CH];
-	center_right = track_mask[GRAY_CENTER_RIGHT_CH];
-	aux_left = track_mask[GRAY_AUX_LEFT_CH];
-	aux_right = track_mask[GRAY_AUX_RIGHT_CH];
-
-	/* 中心有信号时，更新保持方向 */
 	if (center_left > 0U || center_right > 0U) {
 		int8_t direction = 0;
-		if (center_left > center_right) direction = -1;
-		else if (center_right > center_left) direction = 1;
-		else if (Gray_Value[GRAY_CENTER_LEFT_CH] <= Gray_Value[GRAY_CENTER_RIGHT_CH]) direction = -1;
-		else direction = 1;
+		if (center_left > 0U && center_right == 0U) direction = -1;
+		else if (center_right > 0U && center_left == 0U) direction = 1;
 		Gray_Sensor_UpdateHold(direction, 1U);
-	} else {
-		Gray_Sensor_UpdateHold(0, 0U);
+		return GRAY_CENTER_BAND_ERROR;
 	}
 
-	if (score_sum == 0U || weight_total <= 0.0f) {
-		if (Gray_Sensor_HasHold()) {
-			return 0.2f * (float)Gray_Sensor_GetHoldDirection();
+	Gray_Sensor_UpdateHold(0, 0U);
+
+	if (aux_left > 0U || aux_right > 0U) {
+		if (aux_left > 0U && aux_right == 0U) {
+			Gray_Sensor_UpdateHold(-1, 1U);
+			return -GRAY_AUX_TAKEOVER_ERROR;
 		}
-		return 999.0f;
-	}
-
-	/* 至少要有中心两路之一参与，边路只做辅助 */
-	if (center_left == 0U && center_right == 0U) {
-		if (aux_left == 0U && aux_right == 0U) {
-			if (Gray_Sensor_HasHold()) {
-				return 0.2f * (float)Gray_Sensor_GetHoldDirection();
-			}
-			return 999.0f;
+		if (aux_right > 0U && aux_left == 0U) {
+			Gray_Sensor_UpdateHold(1, 1U);
+			return GRAY_AUX_TAKEOVER_ERROR;
 		}
+		return GRAY_CENTER_BAND_ERROR;
 	}
 
-	/* 连续性检查仍保留，但只作为辅判 */
-	uint8_t best_len = 0U;
-	uint8_t run_len = 0U;
-	for (uint8_t i = 0U; i < 8U; i++) {
-		if (track_mask[i]) {
-			run_len++;
-			if (run_len > best_len) best_len = run_len;
-		} else {
-			run_len = 0U;
-		}
+	if (Gray_Sensor_HasHold()) {
+		return GRAY_HOLD_ERROR * (float)Gray_Sensor_GetHoldDirection();
 	}
 
-	if (best_len < TRACK_MIN_WIDTH) {
-		if (center_left == 0U && center_right == 0U) {
-			if (Gray_Sensor_HasHold()) {
-				return 0.2f * (float)Gray_Sensor_GetHoldDirection();
-			}
-			return 999.0f;
-		}
-	}
-
-	/* 偏差=加权中心-阵列中心 */
-	return (weighted_sum / weight_total) - 3.5f;
+	return 999.0f;
 }
 
 float Get_Grayscale_Error(void)
@@ -300,12 +251,14 @@ float Get_Track_Confidence(void)
 	uint8_t aux_right = Gray_Sensor_GetSignalScore(GRAY_AUX_RIGHT_CH);
 	float confidence = 0.0f;
 
-	if (center_left > 0U) confidence += 0.5f;
-	if (center_right > 0U) confidence += 0.5f;
-	if (aux_left > 0U) confidence += 0.15f;
-	if (aux_right > 0U) confidence += 0.15f;
+	if (center_left > 0U || center_right > 0U) {
+		confidence += 0.8f;
+	}
+	if (aux_left > 0U || aux_right > 0U) {
+		confidence += 0.2f;
+	}
 
 	if (confidence > 1.0f) confidence = 1.0f;
-	if (center_left == 0U && center_right == 0U && aux_left == 0U && aux_right == 0U) return 0.0f;
+	if (confidence <= 0.0f) return 0.0f;
 	return confidence;
 }

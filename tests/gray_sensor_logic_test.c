@@ -41,13 +41,28 @@ static int assert_float_close(const char *name, float actual, float expected)
     return 0;
 }
 
-static int test_white_line_is_detected_as_track(void)
+static int test_static_white_line_is_not_black_track(void)
 {
     const uint16_t values[8] = {1400, 1400, 1400, 2300, 2300, 1400, 1400, 1400};
     set_gray(values);
 
     float err = Get_Grayscale_Error();
-    return assert_float_close("white line should be centered track", err, 0.0f);
+    return assert_float_close("static white line should not become black track", err, 999.0f);
+}
+
+static int test_single_center_channel_is_centered(void)
+{
+    const uint16_t center_left[8] = {1400, 1400, 1400, 900, 1400, 1400, 1400, 1400};
+    const uint16_t center_right[8] = {1400, 1400, 1400, 1400, 900, 1400, 1400, 1400};
+    int failed = 0;
+
+    set_gray(center_left);
+    failed += assert_float_close("CH4 alone should be center band", Get_Grayscale_Error(), 0.0f);
+
+    set_gray(center_right);
+    failed += assert_float_close("CH5 alone should be center band", Get_Grayscale_Error(), 0.0f);
+
+    return failed;
 }
 
 static int test_wood_with_single_low_outlier_is_not_track(void)
@@ -88,7 +103,8 @@ static int test_center_gap_should_hold_not_drop(void)
 int main(void)
 {
     int failed = 0;
-    failed += test_white_line_is_detected_as_track();
+    failed += test_static_white_line_is_not_black_track();
+    failed += test_single_center_channel_is_centered();
     failed += test_wood_with_single_low_outlier_is_not_track();
     failed += test_black_white_alternating_line_is_detected();
     failed += test_center_gap_should_hold_not_drop();
